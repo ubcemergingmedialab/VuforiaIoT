@@ -14,7 +14,7 @@
 //
 // VuforiaIoT: builds on the Windows agent because it uses the Vuforia 7.5 built into
 // Unity 2018.2, which has no Linux editor module and no Linux or WebGL player. The agent
-// image needs UNITY_INSTALLS entry 2018.2.17f1:88933597c842:vuforia-ar (Win64 Mono needs
+// image needs UNITY_INSTALLS entry 2018.2.21f1:a122f5dc316d:vuforia-ar (Win64 Mono needs
 // no extra module). The CogsRobot submodule is the robot's firmware, not part of the
 // Unity project, so the build doesn't fetch it.
 def buildDir(String target, String buildType) {
@@ -26,7 +26,7 @@ pipeline {
   agent none
   environment {
     // Unity version of the project (ProjectSettings/ProjectVersion.txt)
-    UNITY_VERSION = '2018.2.17f1'
+    UNITY_VERSION = '2018.2.21f1'
     // Folder of the Unity project (the one with Assets and ProjectSettings),
     // relative to the repository root. '.' when the project is at the root.
     PROJECT_DIR = '.'

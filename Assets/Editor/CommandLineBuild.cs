@@ -20,7 +20,7 @@ using UnityEditor.Build.Reporting;
 public static class CommandLineBuild
 {
   /// <summary>
-  /// Builds the enabled scenes for -buildTarget (Linux64, Win64 or WebGL) into Builds/{target}/{buildType}/.
+  /// Builds the enabled scenes for -buildTarget (Linux64, Win64, WebGL, Android or WindowsStoreApps) into Builds/{target}/{buildType}/.
   /// Optional arguments: -buildType Release|Development, -devBuild, -outputPath path.
   /// </summary>
   public static void Build()
@@ -42,7 +42,7 @@ public static class CommandLineBuild
     string targetName = GetCommandLineArgument("-buildTarget");
     if (string.IsNullOrEmpty(targetName))
     {
-      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64 or WebGL).");
+      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
@@ -50,7 +50,7 @@ public static class CommandLineBuild
     BuildTargetGroup group;
     if (!TryGetTarget(targetName, out target, out group))
     {
-      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetName + "' (use Linux64, Win64 or WebGL).");
+      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetName + "' (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
@@ -99,7 +99,7 @@ public static class CommandLineBuild
       string baseDir = Path.Combine(Path.Combine("Builds", targetName), buildType);
       outputPath = GetDefaultBinaryPath(baseDir, target, Application.productName);
     }
-    string directory = target == BuildTarget.WebGL ? outputPath : Path.GetDirectoryName(outputPath);
+    string directory = (target == BuildTarget.WebGL || target == BuildTarget.WSAPlayer) ? outputPath : Path.GetDirectoryName(outputPath);
     if (!string.IsNullOrEmpty(directory))
     {
       // Start from an empty folder, so an old player can't be mistaken for this build's output
@@ -125,7 +125,10 @@ public static class CommandLineBuild
     options.targetGroup = group;
 #endif
 
-    // 4. Use Mono where IL2CPP cannot build on this machine, then put the setting back
+    // 4. Platform settings the agent has to provide
+    ConfigurePlatform(target);
+
+    // 5. Use Mono where IL2CPP cannot build on this machine, then put the setting back
     ScriptingImplementation originalBackend = PlayerSettings.GetScriptingBackend(group);
     bool backendChanged = false;
     if (originalBackend == ScriptingImplementation.IL2CPP && !CanUseIl2Cpp(target))
@@ -137,7 +140,7 @@ public static class CommandLineBuild
 
     try
     {
-      // 5. Build and check the result
+      // 6. Build and check the result
 #if UNITY_2018_1_OR_NEWER
       BuildReport report = BuildPipeline.BuildPlayer(options);
       if (report.summary.result == BuildResult.Succeeded)
@@ -195,6 +198,16 @@ public static class CommandLineBuild
         target = BuildTarget.WebGL;
         group = BuildTargetGroup.WebGL;
         return true;
+      case "android":
+        target = BuildTarget.Android;
+        group = BuildTargetGroup.Android;
+        return true;
+      case "windowsstoreapps":
+      case "wsaplayer":
+      case "uwp":
+        target = BuildTarget.WSAPlayer;
+        group = BuildTargetGroup.WSA;
+        return true;
       default:
         target = BuildTarget.NoTarget;
         group = BuildTargetGroup.Unknown;
@@ -227,6 +240,11 @@ public static class CommandLineBuild
     {
       return File.Exists(Path.Combine(outputPath, "index.html"));
     }
+    if (target == BuildTarget.WSAPlayer)
+    {
+      // UWP builds write a Visual Studio solution, not a player
+      return Directory.Exists(outputPath) && Directory.GetFiles(outputPath, "*.sln").Length > 0;
+    }
     return File.Exists(outputPath);
   }
 
@@ -240,8 +258,61 @@ public static class CommandLineBuild
         return Path.Combine(baseDir, productName + ".x86_64");
       case BuildTarget.WebGL:
         return baseDir; // WebGL outputs a folder containing index.html and Build files
+      case BuildTarget.Android:
+        return Path.Combine(baseDir, productName + ".apk");
+      case BuildTarget.WSAPlayer:
+        return baseDir; // Unity writes a Visual Studio solution into this folder
       default:
         return Path.Combine(baseDir, productName);
+    }
+  }
+
+  private static void ConfigurePlatform(BuildTarget target)
+  {
+    if (target == BuildTarget.Android)
+    {
+      // Unity 2017.4 and 2018.2 can't download the Android SDK and JDK themselves, so take
+      // them from the agent's environment when it sets them.
+      SetEditorPathFromEnvironment("AndroidSdkRoot", "ANDROID_SDK_ROOT");
+      SetEditorPathFromEnvironment("JdkPath", "JAVA_HOME");
+      SetEditorPathFromEnvironment("AndroidNdkRoot", "ANDROID_NDK_ROOT");
+    }
+    else if (target == BuildTarget.WSAPlayer)
+    {
+      // The lab's UWP projects all run on HoloLens. Set by name, because these settings were
+      // renamed or retired in newer Unity versions and must not stop this script compiling there.
+      SetEditorUserBuildSetting("wsaSubtarget", "HoloLens");
+      SetEditorUserBuildSetting("wsaUWPBuildType", "D3D");
+    }
+  }
+
+  private static void SetEditorPathFromEnvironment(string editorPref, string variable)
+  {
+    string value = Environment.GetEnvironmentVariable(variable);
+    if (!string.IsNullOrEmpty(value))
+    {
+      Debug.Log("[CLI Build] Using " + variable + " for " + editorPref + ": " + value);
+      EditorPrefs.SetString(editorPref, value);
+    }
+  }
+
+  private static void SetEditorUserBuildSetting(string property, string enumValue)
+  {
+    System.Reflection.PropertyInfo info = typeof(EditorUserBuildSettings).GetProperty(property,
+      System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+    if (info == null || !info.CanWrite || !info.PropertyType.IsEnum)
+    {
+      Debug.LogWarning("[CLI Build] EditorUserBuildSettings." + property + " doesn't exist in this Unity version. Leaving it as the project has it.");
+      return;
+    }
+    try
+    {
+      info.SetValue(null, Enum.Parse(info.PropertyType, enumValue), null);
+      Debug.Log("[CLI Build] EditorUserBuildSettings." + property + " = " + enumValue);
+    }
+    catch (ArgumentException)
+    {
+      Debug.LogWarning("[CLI Build] EditorUserBuildSettings." + property + " has no value '" + enumValue + "' in this Unity version. Leaving it as the project has it.");
     }
   }
 

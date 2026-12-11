@@ -22,6 +22,33 @@ def buildDir(String target, String buildType) {
   return "${projectPrefix}Builds/${target}/${buildType}"
 }
 
+// Unity writes its command line, sign-in included, into its log file. Jenkins hides the
+// credentials in the console but not in archived files, so replace them with **** before the
+// log is archived. If that fails, the log is deleted rather than archived with the sign-in.
+def redactUnityLog(String logFile) {
+  withCredentials([
+    string(credentialsId: 'unity_license_serial', variable: 'UNITY_LICENSE_SERIAL'),
+    usernamePassword(credentialsId: 'unity_license_user', usernameVariable: 'UNITY_USER', passwordVariable: 'UNITY_PASSWORD')
+  ]) {
+    withEnv(["UNITY_LOG=${logFile}"]) {
+      powershell '''
+        $log = Join-Path $env:WORKSPACE $env:UNITY_LOG
+        if (-not (Test-Path $log)) { exit 0 }
+        try {
+          $text = [System.IO.File]::ReadAllText($log)
+          foreach ($secret in @($env:UNITY_PASSWORD, $env:UNITY_LICENSE_SERIAL, $env:UNITY_USER)) {
+            if ($secret) { $text = $text.Replace($secret, '****') }
+          }
+          [System.IO.File]::WriteAllText($log, $text)
+        } catch {
+          Remove-Item -Force -ErrorAction SilentlyContinue $log
+          Write-Host "Could not remove the Unity sign-in from $($env:UNITY_LOG), so it was deleted instead of archived."
+        }
+      '''
+    }
+  }
+}
+
 pipeline {
   agent none
   environment {
@@ -83,23 +110,28 @@ pipeline {
               }
               stage("Build") {
                 steps {
-                  // Start from an empty output folder so files from earlier
-                  // builds can't end up archived.
-                  powershell "Remove-Item -Force -ErrorAction SilentlyContinue 'build-${TARGET}_${BUILD_TYPE}.log'"
-                  powershell "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '${buildDir(TARGET, BUILD_TYPE)}'"
+                  // Fail a build that hangs (for example Unity waiting on a dialog or the license
+                  // server) after 60 minutes, so it gives back the license lock and the agent.
+                  // The timeout is here rather than in this stage's options so the time spent
+                  // waiting for the lock doesn't count.
+                  timeout(time: 60, unit: 'MINUTES') {
+                    // Start from an empty output folder so files from earlier
+                    // builds can't end up archived.
+                    powershell "Remove-Item -Force -ErrorAction SilentlyContinue 'build-${TARGET}_${BUILD_TYPE}.log'"
+                    powershell "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '${buildDir(TARGET, BUILD_TYPE)}'"
 
-                  withCredentials([
-                    string(
-                      credentialsId: 'unity_license_serial',
-                      variable: 'UNITY_LICENSE_SERIAL'
-                    ),
-                    usernamePassword(
-                      credentialsId: 'unity_license_user',
-                      usernameVariable: 'UNITY_USER',
-                      passwordVariable: 'UNITY_PASSWORD'
-                    )
-                  ]) {
-                    powershell '''
+                    withCredentials([
+                      string(
+                        credentialsId: 'unity_license_serial',
+                        variable: 'UNITY_LICENSE_SERIAL'
+                      ),
+                      usernamePassword(
+                        credentialsId: 'unity_license_user',
+                        usernameVariable: 'UNITY_USER',
+                        passwordVariable: 'UNITY_PASSWORD'
+                      )
+                    ]) {
+                      powershell '''
                       $ErrorActionPreference = 'Stop'
                       $unity = "C:/Unity/Hub/Editor/$env:UNITY_VERSION/Editor/Unity.exe"
                       if (-not (Test-Path $unity)) {
@@ -154,11 +186,13 @@ pipeline {
                         Start-Sleep -Seconds 2
                       }
                       exit $p.ExitCode
-                    '''
+                      '''
+                    }
                   }
                 }
                 post {
                   always {
+                    redactUnityLog("build-${TARGET}_${BUILD_TYPE}.log")
                     archiveArtifacts artifacts: "build-${TARGET}_${BUILD_TYPE}.log", allowEmptyArchive: true, fingerprint: true
                   }
                 }

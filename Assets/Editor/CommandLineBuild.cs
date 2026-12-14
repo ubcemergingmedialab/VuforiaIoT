@@ -273,9 +273,12 @@ public static class CommandLineBuild
     {
       // Unity 2017.4 and 2018.2 can't download the Android SDK and JDK themselves, so take
       // them from the agent's environment when it sets them.
-      SetEditorPathFromEnvironment("AndroidSdkRoot", "ANDROID_SDK_ROOT");
-      SetEditorPathFromEnvironment("JdkPath", "JAVA_HOME");
-      SetEditorPathFromEnvironment("AndroidNdkRoot", "ANDROID_NDK_ROOT");
+      // The UNITY_ variables win, so an agent can keep a newer toolchain in ANDROID_SDK_ROOT and
+      // JAVA_HOME for other jobs and give this older Unity the versions it supports.
+      SetEditorPathFromEnvironment("AndroidSdkRoot", "UNITY_ANDROID_SDK_ROOT", "ANDROID_SDK_ROOT");
+      SetEditorPathFromEnvironment("JdkPath", "UNITY_JAVA_HOME", "JAVA_HOME");
+      SetEditorPathFromEnvironment("AndroidNdkRoot", "UNITY_ANDROID_NDK_ROOT", "ANDROID_NDK_ROOT");
+      ConfigureAndroidSigning();
     }
     else if (target == BuildTarget.WSAPlayer)
     {
@@ -286,14 +289,44 @@ public static class CommandLineBuild
     }
   }
 
-  private static void SetEditorPathFromEnvironment(string editorPref, string variable)
+  // Uses the first of the variables that is set.
+  private static void SetEditorPathFromEnvironment(string editorPref, params string[] variables)
   {
-    string value = Environment.GetEnvironmentVariable(variable);
-    if (!string.IsNullOrEmpty(value))
+    foreach (string variable in variables)
     {
-      Debug.Log("[CLI Build] Using " + variable + " for " + editorPref + ": " + value);
-      EditorPrefs.SetString(editorPref, value);
+      string value = Environment.GetEnvironmentVariable(variable);
+      if (!string.IsNullOrEmpty(value))
+      {
+        Debug.Log("[CLI Build] Using " + variable + " for " + editorPref + ": " + value);
+        EditorPrefs.SetString(editorPref, value);
+        return;
+      }
     }
+  }
+
+  // Signs with the project's keystore when the job provides its passwords
+  // (ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS, for example from Jenkins credentials).
+  // Otherwise builds a debug-signed APK, which installs fine for demos, instead of failing
+  // on a keystore that isn't on the agent or has no password.
+  private static void ConfigureAndroidSigning()
+  {
+    string keystore = PlayerSettings.Android.keystoreName;
+    if (string.IsNullOrEmpty(keystore))
+    {
+      return;
+    }
+    string keystorePass = Environment.GetEnvironmentVariable("ANDROID_KEYSTORE_PASS");
+    string aliasPass = Environment.GetEnvironmentVariable("ANDROID_KEYALIAS_PASS");
+    if (File.Exists(keystore) && !string.IsNullOrEmpty(keystorePass) && !string.IsNullOrEmpty(aliasPass))
+    {
+      PlayerSettings.Android.keystorePass = keystorePass;
+      PlayerSettings.Android.keyaliasPass = aliasPass;
+      Debug.Log("[CLI Build] Signing the APK with " + keystore);
+      return;
+    }
+    Debug.LogWarning("[CLI Build] The keystore " + keystore + " is missing or has no password in this job, so the APK is debug-signed.");
+    PlayerSettings.Android.keystoreName = "";
+    PlayerSettings.Android.keyaliasName = "";
   }
 
   private static void SetEditorUserBuildSetting(string property, string enumValue)

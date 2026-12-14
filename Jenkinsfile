@@ -17,9 +17,12 @@
 // image needs UNITY_INSTALLS entry 2018.2.21f1:a122f5dc316d:vuforia-ar,android (Win64 Mono needs
 // no extra module). The CogsRobot submodule is the robot's firmware, not part of the
 // Unity project, so the build doesn't fetch it.
-// Android also needs an Android SDK (platform and build-tools for API 24 to 28) and JDK 8 on
-// the Windows agent, with ANDROID_SDK_ROOT and JAVA_HOME set. The agent image has neither the
-// android module nor the SDK yet, so the Android cell fails until jenkins-images adds them.
+// Android uses its own toolchain, not the agent's ANDROID_SDK_ROOT and JAVA_HOME (those are
+// for newer Unity and Unreal): an Android SDK with the old "tools" package, platform 28 and
+// build-tools 28.0.3, JDK 8, and NDK r16b (used only by IL2CPP). The pipeline hands them to
+// Unity through UNITY_ANDROID_SDK_ROOT, UNITY_JAVA_HOME and UNITY_ANDROID_NDK_ROOT below.
+// The agent image doesn't have them yet, so the Android cell fails until jenkins-images
+// adds them. Without ANDROID_KEYSTORE_PASS and ANDROID_KEYALIAS_PASS the APK is debug-signed.
 def buildDir(String target, String buildType) {
   def projectPrefix = (env.PROJECT_DIR == '.') ? '' : "${env.PROJECT_DIR}/"
   return "${projectPrefix}Builds/${target}/${buildType}"
@@ -60,6 +63,10 @@ pipeline {
     // Folder of the Unity project (the one with Assets and ProjectSettings),
     // relative to the repository root. '.' when the project is at the root.
     PROJECT_DIR = '.'
+    // Android toolchain for this Unity version (see the header).
+    UNITY_ANDROID_SDK_ROOT = 'C:/unity-android/sdk'
+    UNITY_JAVA_HOME = 'C:/unity-android/jdk8'
+    UNITY_ANDROID_NDK_ROOT = 'C:/unity-android/ndk/android-ndk-r16b'
   }
   options {
     // Declarative otherwise checks out on every stage that allocates an agent,

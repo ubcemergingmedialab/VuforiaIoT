@@ -76,8 +76,8 @@ pipeline {
 
     // Keep archived artifacts only for the most recent build (Jenkins also always
     // keeps the last successful build's artifacts), but keep the build records,
-    // including their console logs with the full Unity output, for the last 25 builds.
-    buildDiscarder(logRotator(numToKeepStr: '25', artifactNumToKeepStr: '1'))
+    // including their console logs with the full Unity output, for the last 5 builds.
+    buildDiscarder(logRotator(numToKeepStr: '5', artifactNumToKeepStr: '1'))
   }
   stages {
     stage("Build and test") {
@@ -213,6 +213,19 @@ pipeline {
               stage("Archive") {
                 steps {
                   archiveArtifacts artifacts: "${buildDir(TARGET, BUILD_TYPE)}/**/*", allowEmptyArchive: false, fingerprint: true
+                }
+              }
+            }
+            post {
+              cleanup {
+                // Delete the whole workspace after every build, Unity's Library folder included,
+                // so the agents don't run out of disk. cleanWs leaves the @tmp and @script folders
+                // next to the workspace, so those are removed too. deleteDir runs on the agent itself,
+                // so this works the same on Linux, macOS and Windows. A cleanup problem never fails the build.
+                catchError(buildResult: 'SUCCESS', stageResult: 'SUCCESS') {
+                  cleanWs(deleteDirs: true, notFailBuild: true)
+                  dir("${env.WORKSPACE}@tmp") { deleteDir() }
+                  dir("${env.WORKSPACE}@script") { deleteDir() }
                 }
               }
             }
